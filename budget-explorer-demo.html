@@ -1,0 +1,236 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>Budget Explorer — Demo</title>
+  <style>
+    :root{
+      --bg:#f6f8fb; --card:#fff; --muted:#6b7280; --accent:#0f766e;
+      --gap:14px; font-family:Inter,system-ui,Arial,sans-serif; color:#0f172a;
+    }
+    *{box-sizing:border-box}
+    body{background:var(--bg); margin:24px; display:flex; justify-content:center; -webkit-font-smoothing:antialiased;}
+    .card{width:980px; max-width:96%; background:var(--card); border-radius:10px; box-shadow:0 6px 18px rgba(15,23,42,0.08); padding:18px;}
+    header h1{margin:0; font-size:20px}
+    header p{margin:6px 0 0; color:var(--muted); font-size:13px}
+    .layout{display:flex; gap:var(--gap); margin-top:12px; align-items:flex-start;}
+    .left{width:50%; display:flex; flex-direction:column; align-items:center;}
+    .right{width:50%;}
+    .legend{margin-top:8px; width:100%;}
+    .legend-item{display:flex; align-items:center; gap:8px; font-size:13px; color:var(--muted); margin:6px 0;}
+    .legend-swatch{width:14px; height:14px; border-radius:3px; flex:0 0 14px;}
+    input[type="range"]{width:100%; margin:10px 0;}
+    .gift-value{font-weight:600; margin-bottom:8px;}
+    .tiles{display:grid; grid-template-columns:1fr 1fr; gap:10px; margin-top:12px;}
+    .tile{background:#fbfdff; border:1px solid #eef2f7; padding:10px; border-radius:8px; font-size:13px;}
+    .btn{padding:8px 12px; border-radius:8px; border:none; cursor:pointer; margin-top:8px; font-size:13px;}
+    .btn.outline{background:#fff; border:1px solid #e6eef0;}
+    .btn.primary{background:var(--accent); color:#fff;}
+    footer{margin-top:12px; color:var(--muted); font-size:12px;}
+    .controls{display:flex; gap:8px; flex-wrap:wrap; margin-top:8px;}
+    .summary{margin-top:10px; color:var(--muted); font-size:13px;}
+    @media (max-width:900px){
+      .layout{flex-direction:column;}
+      .left,.right{width:100%}
+      .tiles{grid-template-columns:1fr;}
+    }
+    /* focus styles */
+    input[type="range"]:focus, button:focus { outline:3px solid rgba(15,118,110,0.12); outline-offset:2px; }
+  </style>
+</head>
+<body>
+  <div id="widget" class="card" role="region" aria-labelledby="widget-title">
+    <header>
+      <h1 id="widget-title">Budget Explorer</h1>
+      <p>Interactive demo — see how a gift maps to budget categories and sponsor-facing impact units</p>
+    </header>
+
+    <main class="layout">
+      <section class="left" aria-label="Budget chart and legend">
+        <canvas id="pie" width="360" height="360" aria-hidden="false" role="img"></canvas>
+        <div id="legend" class="legend" aria-hidden="false"></div>
+      </section>
+
+      <section class="right" aria-label="Controls and impact">
+        <label for="gift">Your contribution (SGD)</label>
+        <input id="gift" type="range" min="100" max="200000" step="100" value="10000" aria-valuemin="100" aria-valuemax="200000" />
+        <div class="gift-value">SGD <span id="gift-val">10000</span></div>
+
+        <div class="controls">
+          <button id="use-proportional" class="btn">Apply Proportional Allocation</button>
+          <button id="custom-alloc" class="btn outline" id="open-custom">Open Custom Allocation</button>
+          <button id="download" class="btn primary">Download summary</button>
+        </div>
+
+        <div class="summary" id="summary-line">Proportional allocation across existing budget categories</div>
+
+        <div id="impact-tiles" class="tiles" aria-live="polite"></div>
+
+        <details style="margin-top:12px">
+          <summary style="cursor:pointer">Admin conversion rates (click to view)</summary>
+          <pre id="admin-config" style="white-space:pre-wrap; margin-top:8px; font-size:12px; color:var(--muted)"></pre>
+        </details>
+      </section>
+    </main>
+
+    <footer>
+      <small>Budget snapshot last updated: <span id="last-updated">2025-11-23</span></small>
+    </footer>
+  </div>
+
+  <script>
+    /* Embedded config and logic (editable) */
+    const CONFIG = {
+      categories: [
+        { key: 'venue', name: 'Venue & Logistics', budget: 20000, color:'#2563eb', unitLabel:'Event days', rate: 1/4000 },
+        { key: 'catering', name: 'Sustainable Catering', budget: 5000, color:'#10b981', unitLabel:'Low-carbon meals', rate: 1/8 },
+        { key: 'marketing', name: 'Marketing & Outreach', budget: 25000, color:'#f59e0b', unitLabel:'Impressions (k)', rate: 1000/250 },
+        { key: 'program', name: 'Program Activities & Auction', budget: 20000, color:'#ef4444', unitLabel:'Activations', rate: 1/2500 },
+        { key: 'research', name: 'SAF Research Grant', budget: 20000, color:'#7c3aed', unitLabel:'Mini-grants', rate: 1/5000 },
+        { key: 'education', name: 'Education Workshops', budget: 30000, color:'#06b6d4', unitLabel:'Workshops', rate: 1/6000 },
+        { key: 'scholarships', name: 'Scholarships & Grants', budget:100000, color:'#8b5cf6', unitLabel:'Full scholarships', rate: 1/100000 },
+        { key: 'community', name: 'Community Engagement', budget:30000, color:'#f97316', unitLabel:'Beneficiaries (k)', rate: 1000/5000 },
+        { key: 'reporting', name: 'Reporting & Assessment', budget:20000, color:'#64748b', unitLabel:'Major reports', rate: 1/10000 }
+      ]
+    };
+    CONFIG.totalBudget = CONFIG.categories.reduce((s,c)=>s+c.budget,0);
+
+    // DOM
+    const canvas = document.getElementById('pie');
+    const ctx = canvas.getContext('2d');
+    const legend = document.getElementById('legend');
+    const gift = document.getElementById('gift');
+    const giftVal = document.getElementById('gift-val');
+    const tiles = document.getElementById('impact-tiles');
+    const useProp = document.getElementById('use-proportional');
+    const download = document.getElementById('download');
+    const adminConfig = document.getElementById('admin-config');
+    const summaryLine = document.getElementById('summary-line');
+
+    // build legend
+    function buildLegend(){
+      legend.innerHTML = '';
+      CONFIG.categories.forEach(cat=>{
+        const div = document.createElement('div'); div.className='legend-item';
+        div.innerHTML = `<div class="legend-swatch" style="background:${cat.color}"></div><div>${cat.name} — SGD ${cat.budget.toLocaleString()}</div>`;
+        legend.appendChild(div);
+      });
+      adminConfig.textContent = JSON.stringify(CONFIG.categories.map(c=>({ name:c.name, rate:c.rate, unit:c.unitLabel })), null, 2);
+    }
+
+    // draw pie with given allocation map (base totals + gift allocations can be shown)
+    function drawPie(totalsMap){
+      ctx.clearRect(0,0,canvas.width,canvas.height);
+      const cx=canvas.width/2, cy=canvas.height/2, r=140;
+      let start= -Math.PI/2;
+      const total = Object.values(totalsMap).reduce((s,v)=>s+v,0) || 1;
+      CONFIG.categories.forEach(cat=>{
+        const val = totalsMap[cat.key] || 0;
+        const slice = val / total;
+        const end = start + slice*2*Math.PI;
+        ctx.beginPath(); ctx.moveTo(cx,cy); ctx.arc(cx,cy,r,start,end); ctx.closePath();
+        ctx.fillStyle = cat.color; ctx.fill();
+        // label line
+        const mid = (start+end)/2;
+        const lx = cx + Math.cos(mid) * (r + 18);
+        const ly = cy + Math.sin(mid) * (r + 18);
+        ctx.fillStyle = '#0f172a'; ctx.font = '11px system-ui, Arial';
+        // small connector
+        ctx.beginPath(); ctx.moveTo(cx + Math.cos(mid)*r*0.85, cy + Math.sin(mid)*r*0.85); ctx.lineTo(lx, ly); ctx.strokeStyle = 'rgba(15,23,42,0.06)'; ctx.stroke();
+        start = end;
+      });
+    }
+
+    // proportional allocation from gift amount
+    function proportionalAllocation(amount){
+      const map = {};
+      CONFIG.categories.forEach(cat=>{
+        map[cat.key] = Math.round((cat.budget / CONFIG.totalBudget) * amount);
+      });
+      return map;
+    }
+
+    // compute impacts
+    function computeImpacts(allocationMap){
+      return CONFIG.categories.map(cat=>{
+        const allocated = allocationMap[cat.key] || 0;
+        const units = allocated * cat.rate;
+        return { name: cat.name, units, unitLabel: cat.unitLabel, allocated };
+      });
+    }
+
+    // format units for display
+    function formatUnits(n){
+      if (n>=1000) return (n/1000).toFixed(1) + 'k';
+      if (n>=1) return (Math.round(n*10)/10).toString();
+      if (n>0) return n.toFixed(3);
+      return '0';
+    }
+
+    // render impact tiles
+    function renderTiles(impacts){
+      tiles.innerHTML = '';
+      impacts.forEach(i=>{
+        const tile = document.createElement('div'); tile.className='tile';
+        tile.innerHTML = `<strong style="display:block">${i.name}</strong>
+          <div style="margin-top:6px; color:var(--muted)">Allocated: SGD ${i.allocated.toLocaleString()}</div>
+          <div style="margin-top:8px"><strong>${formatUnits(i.units)}</strong> ${i.unitLabel}</div>`;
+        tiles.appendChild(tile);
+      });
+    }
+
+    // build base totals map
+    function baseTotalsMap(){
+      return CONFIG.categories.reduce((m,c)=>{ m[c.key]=c.budget; return m; }, {});
+    }
+
+    // event handlers
+    function onGiftChange(){
+      giftVal.textContent = parseInt(gift.value).toLocaleString();
+      const alloc = proportionalAllocation(Number(gift.value));
+      const impacts = computeImpacts(alloc);
+      renderTiles(impacts);
+      // show updated pie: base budget + new allocations
+      const totals = baseTotalsMap();
+      CONFIG.categories.forEach(cat=> totals[cat.key] = totals[cat.key] + (alloc[cat.key] || 0));
+      drawPie(totals);
+      summaryLine.textContent = `Proportional allocation of SGD ${Number(gift.value).toLocaleString()} across categories. Toggle custom allocation to change distribution.`;
+    }
+
+    useProp.addEventListener('click', ()=> {
+      gift.dispatchEvent(new Event('input'));
+    });
+
+    // download summary (simple client-side text blob)
+    download.addEventListener('click', ()=>{
+      const giftAmt = Number(gift.value);
+      const alloc = proportionalAllocation(giftAmt);
+      const impacts = computeImpacts(alloc);
+      let txt = `Budget Explorer Summary\nDate: ${new Date().toLocaleDateString()}\nGift: SGD ${giftAmt.toLocaleString()}\n\nAllocations:\n`;
+      impacts.forEach(i=> {
+        txt += `- ${i.name}: SGD ${i.allocated.toLocaleString()} -> ${formatUnits(i.units)} ${i.unitLabel}\n`;
+      });
+      const blob = new Blob([txt], { type: 'text/plain' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a'); a.href = url; a.download = `budget-explorer-summary-${Date.now()}.txt`; document.body.appendChild(a); a.click(); a.remove(); URL.revokeObjectURL(url);
+    });
+
+    // initial render
+    buildLegend();
+    drawPie(baseTotalsMap());
+    giftVal.textContent = gift.value;
+    gift.addEventListener('input', onGiftChange);
+    // run initial tile render
+    (function init(){
+      onGiftChange();
+    })();
+
+    // Accessibility: keyboard increment on arrow keys for slider
+    gift.addEventListener('keydown', (e)=>{
+      if (e.key === 'ArrowLeft' || e.key === 'ArrowDown') { e.preventDefault(); gift.value = Math.max(Number(gift.min), Number(gift.value) - Number(gift.step)); gift.dispatchEvent(new Event('input')); }
+      if (e.key === 'ArrowRight' || e.key === 'ArrowUp') { e.preventDefault(); gift.value = Math.min(Number(gift.max), Number(gift.value) + Number(gift.step)); gift.dispatchEvent(new Event('input')); }
+    });
+  </script>
+</body>
+</html>
